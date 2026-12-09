@@ -2,7 +2,7 @@
 set -euo pipefail
 
 #=============================================================================
-# arbox-signup.sh v2.5.0 — Arbox Auto-Signup Script
+# arbox-signup.sh v2.5.1 — Arbox Auto-Signup Script
 #
 # Automatically signs up for CrossFit classes via Arbox API, up to N days
 # in advance. Sends notifications via Telegram.
@@ -21,7 +21,7 @@ set -euo pipefail
 # Config priority: CLI args > .env file > defaults
 #=============================================================================
 
-readonly VERSION="2.5.0"
+readonly VERSION="2.5.1"
 readonly LOCK_TIMEOUT=300
 readonly MAX_LOG_SIZE=$((5 * 1024 * 1024))
 readonly CSV_RETENTION_DAYS=30
@@ -1413,13 +1413,17 @@ main() {
   if $INVITE_ALL; then
     merge_committed_invites
     invite_friends_to_classes
-    commit_invites
+    if ! $DRY_RUN; then
+      commit_invites
+    fi
     send_invite_all_report
   elif $INVITE_FRIDAYS; then
     if in_invite_window; then
       merge_committed_invites
       invite_friends_to_classes
+      if ! $DRY_RUN; then
       commit_invites
+    fi
       # Short note only when new Friday invites actually went out.
       if [ "$INVITES_NEW" -gt 0 ]; then
         send_friday_invite_note
