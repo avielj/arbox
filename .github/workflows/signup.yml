@@ -1,10 +1,10 @@
 name: 🏋️ Arbox Auto-Signup
 
 on:
-  # scheduled 21:01 UTC, GitHub's 7-9h delay lands it ~06:00-08:00 IST, in time for the morning report.
+  # scheduled 21:01 and 09:01 UTC; GitHub's delay lands runs at random hours, so the script itself gates friend invites to 10:00-18:00 Israel time and the git ledger prevents duplicate invites.
   schedule:
     - cron: '1 21 * * *'
-
+    - cron: '1 9 * * *'
   # Allow manual trigger from GitHub UI
   workflow_dispatch:
     inputs:
