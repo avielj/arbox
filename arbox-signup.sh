@@ -2,7 +2,7 @@
 set -euo pipefail
 
 #=============================================================================
-# arbox-signup.sh v2.4.0 — Arbox Auto-Signup Script
+# arbox-signup.sh v2.5.0 — Arbox Auto-Signup Script
 #
 # Automatically signs up for CrossFit classes via Arbox API, up to N days
 # in advance. Sends notifications via Telegram.
@@ -21,7 +21,7 @@ set -euo pipefail
 # Config priority: CLI args > .env file > defaults
 #=============================================================================
 
-readonly VERSION="2.4.0"
+readonly VERSION="2.5.0"
 readonly LOCK_TIMEOUT=300
 readonly MAX_LOG_SIZE=$((5 * 1024 * 1024))
 readonly CSV_RETENTION_DAYS=30
@@ -59,13 +59,13 @@ INVITE_FRIEND=""
 CHECK_INVITE=""
 INVITE_ALL=false
 INVITE_FRIDAYS=false  # daily-run mode: invite friends to Friday classes only
-# Scheduled-run working-hours guard (v2.4.0, Aviel's instruction Dec 9 2026):
-# GitHub's scheduler delay is hours-long and random, so the daily run can
-# land in the middle of the night. In scheduled mode (--invite-fridays) the
-# run only acts inside normal Israel working hours; outside them it exits
-# quietly and the next scheduled run retries. Manual runs are unguarded.
-readonly WORK_START_HOUR=7
-readonly WORK_END_HOUR=22
+# Friend-invite window (v2.5.0, Aviel's instruction Dec 9 2026): signing
+# Aviel up can happen at any hour, but friend invites go out only between
+# 10:00 and 18:00 Israel time - GitHub's scheduler delay is hours-long and
+# random, so runs land in the middle of the night. Applies to the scheduled
+# --invite-fridays mode only; manual invite modes are unguarded.
+readonly INVITE_START_HOUR=10
+readonly INVITE_END_HOUR=18
 # Classes Aviel is signed up for (JSON array of {schedule_id, day, date,
 # class, time}) — collected by do_signup for the invite-all phase.
 SIGNED_UP_CLASSES_JSON="[]"
@@ -270,6 +270,55 @@ add_to_csv() {
 # must be in the workflow cache (same as signups.csv).
 is_invited() {
   [ -f "$INVITES_FILE" ] && awk -F, -v s="$1" -v f="$2" '$1==s && $2==f && $5=="invited" {found=1} END{exit !found}' "$INVITES_FILE"
+}
+
+# ── Invites ledger in git (v2.5.0) ─────────────────────────────────────
+# The Actions cache proved unreliable as the ledger's home: stale/frozen
+# cache copies lost invite rows, so friends were re-invited to the same
+# classes day after day. The durable copy of invites.csv now lives in the
+# repo itself: before inviting, merge the committed ledger into the working
+# file (heals any stale cache restore); after inviting, commit the updated
+# ledger back (GitHub Actions only). Git failures never fail the run.
+merge_committed_invites() {
+  command -v git >/dev/null 2>&1 || return 0
+  git -C "$SCRIPT_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
+  local committed
+  committed=$(git -C "$SCRIPT_DIR" show HEAD:invites.csv 2>/dev/null) || return 0
+  [ -n "$committed" ] || return 0
+  touch "$INVITES_FILE"
+  local before after line
+  before=$(wc -l < "$INVITES_FILE")
+  while IFS= read -r line; do
+    [ -z "$line" ] && continue
+    grep -Fxq "$line" "$INVITES_FILE" || echo "$line" >> "$INVITES_FILE"
+  done <<< "$committed"
+  after=$(wc -l < "$INVITES_FILE")
+  log_message "Ledger: merged committed invites.csv ($before -> $after rows)"
+}
+
+commit_invites() {
+  [ "${GITHUB_ACTIONS:-}" = "true" ] || return 0
+  command -v git >/dev/null 2>&1 || return 0
+  git -C "$SCRIPT_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
+  [ -f "$INVITES_FILE" ] || return 0
+  [ -n "$(git -C "$SCRIPT_DIR" status --porcelain -- invites.csv 2>/dev/null)" ] || return 0
+  git -C "$SCRIPT_DIR" add -- invites.csv >/dev/null 2>&1 || return 0
+  if ! git -C "$SCRIPT_DIR" -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "Record sent invites in the ledger" -- invites.csv >/dev/null 2>&1; then
+    log_message "Ledger: commit of invites.csv failed (non-fatal)"
+    return 0
+  fi
+  if git -C "$SCRIPT_DIR" push origin "HEAD:${GITHUB_REF_NAME:-main}" >/dev/null 2>&1; then
+    log_message "Ledger: invites.csv committed to the repo"
+  else
+    log_message "WARNING: Ledger push failed - invites.csv committed locally only"
+  fi
+}
+
+# Friend invites only inside the Israel daytime window (v2.5.0).
+in_invite_window() {
+  local h
+  h=$((10#$(date '+%H')))
+  [ "$h" -ge "$INVITE_START_HOUR" ] && [ "$h" -lt "$INVITE_END_HOUR" ]
 }
 
 add_to_invites() {
@@ -1349,20 +1398,6 @@ main() {
     exit $?
   fi
 
-  # Scheduled runs only (v2.4.0): outside Israel working hours, do nothing —
-  # no signup, no invites — and let the next scheduled run retry. Friends
-  # were getting invite notifications in the middle of the night because
-  # GitHub's cron delay lands the run at random hours.
-  if $INVITE_FRIDAYS; then
-    local now_hour
-    now_hour=$((10#$(date '+%H')))
-    if [ "$now_hour" -lt "$WORK_START_HOUR" ] || [ "$now_hour" -ge "$WORK_END_HOUR" ]; then
-      log_message "Scheduled run at $(date '+%H:%M') IST - outside working hours (0$WORK_START_HOUR:00-$WORK_END_HOUR:00), skipping; next scheduled run will retry"
-      echo "Outside working hours in Israel ($(date '+%H:%M')) - skipping this run; the next scheduled run will retry."
-      exit 0
-    fi
-  fi
-
   rotate_log
 
   if [ -f "$CSV_FILE" ]; then
@@ -1376,13 +1411,22 @@ main() {
   log_message "=== arbox-signup.sh v$VERSION started ==="
   do_signup
   if $INVITE_ALL; then
+    merge_committed_invites
     invite_friends_to_classes
+    commit_invites
     send_invite_all_report
   elif $INVITE_FRIDAYS; then
-    invite_friends_to_classes
-    # Short note only when new Friday invites actually went out.
-    if [ "$INVITES_NEW" -gt 0 ]; then
-      send_friday_invite_note
+    if in_invite_window; then
+      merge_committed_invites
+      invite_friends_to_classes
+      commit_invites
+      # Short note only when new Friday invites actually went out.
+      if [ "$INVITES_NEW" -gt 0 ]; then
+        send_friday_invite_note
+      fi
+    else
+      log_message "Scheduled run at $(date '+%H:%M') IST - outside the invite window ($INVITE_START_HOUR:00-$INVITE_END_HOUR:00); signup done, invites deferred to the next in-window run"
+      echo "Outside the invite window ($(date '+%H:%M') IST) - signed up as usual; friend invites deferred to the next run inside $INVITE_START_HOUR:00-$INVITE_END_HOUR:00."
     fi
   fi
   log_message "=== arbox-signup.sh v$VERSION finished ==="
