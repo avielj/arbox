@@ -2,7 +2,7 @@
 set -euo pipefail
 
 #=============================================================================
-# arbox-signup.sh v2.2.0 — Arbox Auto-Signup Script
+# arbox-signup.sh v2.4.0 — Arbox Auto-Signup Script
 #
 # Automatically signs up for CrossFit classes via Arbox API, up to N days
 # in advance. Sends notifications via Telegram.
@@ -21,7 +21,7 @@ set -euo pipefail
 # Config priority: CLI args > .env file > defaults
 #=============================================================================
 
-readonly VERSION="2.3.2"
+readonly VERSION="2.4.0"
 readonly LOCK_TIMEOUT=300
 readonly MAX_LOG_SIZE=$((5 * 1024 * 1024))
 readonly CSV_RETENTION_DAYS=30
@@ -59,6 +59,13 @@ INVITE_FRIEND=""
 CHECK_INVITE=""
 INVITE_ALL=false
 INVITE_FRIDAYS=false  # daily-run mode: invite friends to Friday classes only
+# Scheduled-run working-hours guard (v2.4.0, Aviel's instruction Dec 9 2026):
+# GitHub's scheduler delay is hours-long and random, so the daily run can
+# land in the middle of the night. In scheduled mode (--invite-fridays) the
+# run only acts inside normal Israel working hours; outside them it exits
+# quietly and the next scheduled run retries. Manual runs are unguarded.
+readonly WORK_START_HOUR=7
+readonly WORK_END_HOUR=22
 # Classes Aviel is signed up for (JSON array of {schedule_id, day, date,
 # class, time}) — collected by do_signup for the invite-all phase.
 SIGNED_UP_CLASSES_JSON="[]"
@@ -1340,6 +1347,20 @@ main() {
   if [ -n "$CHECK_INVITE" ]; then
     do_check_invite "$CHECK_INVITE"
     exit $?
+  fi
+
+  # Scheduled runs only (v2.4.0): outside Israel working hours, do nothing —
+  # no signup, no invites — and let the next scheduled run retry. Friends
+  # were getting invite notifications in the middle of the night because
+  # GitHub's cron delay lands the run at random hours.
+  if $INVITE_FRIDAYS; then
+    local now_hour
+    now_hour=$((10#$(date '+%H')))
+    if [ "$now_hour" -lt "$WORK_START_HOUR" ] || [ "$now_hour" -ge "$WORK_END_HOUR" ]; then
+      log_message "Scheduled run at $(date '+%H:%M') IST - outside working hours (0$WORK_START_HOUR:00-$WORK_END_HOUR:00), skipping; next scheduled run will retry"
+      echo "Outside working hours in Israel ($(date '+%H:%M')) - skipping this run; the next scheduled run will retry."
+      exit 0
+    fi
   fi
 
   rotate_log
