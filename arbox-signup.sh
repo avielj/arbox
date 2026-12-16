@@ -2,7 +2,7 @@
 set -euo pipefail
 
 #=============================================================================
-# arbox-signup.sh v2.5.1 — Arbox Auto-Signup Script
+# arbox-signup.sh v2.5.2 — Arbox Auto-Signup Script
 #
 # Automatically signs up for CrossFit classes via Arbox API, up to N days
 # in advance. Sends notifications via Telegram.
@@ -21,7 +21,7 @@ set -euo pipefail
 # Config priority: CLI args > .env file > defaults
 #=============================================================================
 
-readonly VERSION="2.5.1"
+readonly VERSION="2.5.2"
 readonly LOCK_TIMEOUT=300
 readonly MAX_LOG_SIZE=$((5 * 1024 * 1024))
 readonly CSV_RETENTION_DAYS=30
@@ -43,6 +43,7 @@ readonly ARBOX_REFERER="https://app.arboxapp.com/"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CSV_FILE="$SCRIPT_DIR/signups.csv"
+AWAY_FILE="$SCRIPT_DIR/away.csv"
 INVITES_FILE="$SCRIPT_DIR/invites.csv"
 LOG_FILE="$SCRIPT_DIR/sign.log"
 LOCK_FILE="$SCRIPT_DIR/.arbox-signup.lock"
@@ -257,7 +258,28 @@ is_in_csv() {
   grep -q "^$1,$2," "$CSV_FILE"
 }
 
+# away.csv lines: YYYY-MM-DD,YYYY-MM-DD (inclusive ranges Aviel is abroad).
+# Blank lines and #-comments are ignored. ISO dates compare correctly as
+# plain strings, so no date parsing is needed here.
+is_away_date() {
+  [ -f "$AWAY_FILE" ] || return 1
+  local iso="$1" start end
+  while IFS=',' read -r start end; do
+    start="${start#"${start%%[![:space:]]*}"}"; start="${start%"${start##*[![:space:]]}"}"
+    end="${end#"${end%%[![:space:]]*}"}"; end="${end%"${end##*[![:space:]]}"}"
+    [ -z "$start" ] && continue
+    case "$start" in \#*) continue ;; esac
+    [ -z "$end" ] && end="$start"
+    if [[ ! "$iso" < "$start" && ! "$iso" > "$end" ]]; then
+      return 0
+    fi
+  done < "$AWAY_FILE"
+  return 1
+}
+
 add_to_csv() {
+  # Dedupe: rechecking a date daily must not append the same status again.
+  grep -q "^$1,$2,$3,$4," "$CSV_FILE" 2>/dev/null && return 0
   echo "$1,$2,$3,$4,$(date '+%Y-%m-%d %H:%M:%S')" >> "$CSV_FILE"
 }
 
@@ -1119,11 +1141,17 @@ do_signup() {
       continue
     fi
 
-    if is_in_csv "$check_date" "$signup_hour"; then
-      log_message "Day $days_ahead: $check_date - In CSV"
+    local check_date_iso
+    check_date_iso=$(format_date "$days_ahead" "%Y-%m-%d")
+    if is_away_date "$check_date_iso"; then
+      log_message "Day $days_ahead: $check_date ($day) - Away (abroad), not signing up"
       skipped=$((skipped + 1))
       continue
     fi
+
+    # Never skip on signups.csv alone: a waitlist/cancelled row would blind
+    # the runner to a spot opening (and drop the class from the invite list).
+    # Always ask Arbox for the live booking_option; CSV is only a record.
 
     local check_schedule
     check_schedule=$(curl_with_retry POST "$API_BASE/schedule/betweenDates" \
