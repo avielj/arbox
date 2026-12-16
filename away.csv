@@ -1,0 +1,12 @@
+# Away ranges — Aviel is abroad, do NOT sign him up for classes.
+# Format: YYYY-MM-DD,YYYY-MM-DD (inclusive). One range per line.
+# Alpe d'Huez family ski trip (flights LY345/LY346)
+2027-01-08,2027-01-15
+# Milan work trip — NetApp INSIGHT (flights LY381/LY388)
+2027-01-18,2027-01-20
+# La Plagne ski crew trip (flights LY381/LY288, lands Feb 8 03:10)
+2027-01-31,2027-02-07
+# Passover Dubai / Abu Dhabi family trip
+2027-04-13,2027-04-21
+# Paris + Amsterdam trip with Shiran
+2027-05-11,2027-05-14
